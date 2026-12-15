@@ -1,0 +1,37 @@
+{
+  "kaneoApiUrl": "http://127.0.0.1:15173/api",
+  "workspaceId": "<kaneo-workspace-id>",
+  "ignoreBotSuffix": true,
+  "ignoreAuthors": [
+    "github-actions[bot]",
+    "app/github-actions",
+    "dependabot[bot]",
+    "app/dependabot",
+    "renovate[bot]",
+    "app/renovate"
+  ],
+  "createdAfter": "2026-01-01T00:00:00Z",
+  "closedLookbackDays": 7,
+  "authorAssignees": {
+    "github-username": "member@example.local"
+  },
+  "projects": [
+    {
+      "name": "Example Project",
+      "projectId": "<kaneo-project-id>",
+      "slug": "PRJ",
+      "branchFieldName": "Branch",
+      "newTaskStatus": "planned",
+      "repos": [
+        "org/repo-a",
+        "org/repo-b"
+      ],
+      "statusMap": {
+        "draft": "in-progress",
+        "open": "in-review",
+        "merged": "done",
+        "closed": null
+      }
+    }
+  ]
+}

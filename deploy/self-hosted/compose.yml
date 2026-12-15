@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kaneo}
+      POSTGRES_DB: ${POSTGRES_DB:-kaneo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kaneo:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.kaneo
+    image: kaneo-local:self-hosted
+    ports:
+      - "127.0.0.1:${KANEO_PORT:-15173}:5173"
+    env_file:
+      - .env
+    volumes:
+      - kaneo_data:/app/apps/api/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5173/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  gh-sync:
+    image: kaneo-local:self-hosted
+    entrypoint: ["node", "/sync/sync.mjs", "--daemon"]
+    restart: unless-stopped
+    depends_on:
+      kaneo:
+        condition: service_healthy
+    env_file:
+      - ./gh-sync/kaneo.env
+    environment:
+      KANEO_API_URL: http://kaneo:5173/api
+      KANEO_GH_SYNC_DIR: /sync
+      KANEO_GH_SYNC_STATE_PATH: /var/lib/kaneo/state.json
+      SYNC_INTERVAL_SECONDS: "300"
+    volumes:
+      - ./gh-sync/config.json:/sync/config.json:ro
+      - ./gh-sync/sync.mjs:/sync/sync.mjs:ro
+      - gh_sync_state:/var/lib/kaneo
+    healthcheck:
+      disable: true
+
+  # Optional local S3-compatible object storage for task images / uploads.
+  # Start with: kiri compose --profile minio up -d
+  # Uses PGSTY Silo (maintained MinIO fork; drop-in compatible with MINIO_* env vars).
+  minio:
+    profiles: ["minio"]
+    image: docker.io/pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+    command: server /data --console-address ":9001"
+    env_file:
+      - ./minio.env
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-19000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-19001}:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  postgres_data:
+  kaneo_data:
+  gh_sync_state:
+  minio_data:
