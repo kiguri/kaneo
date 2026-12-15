@@ -75,7 +75,8 @@ function loadEnvFile(filePath) {
 
 function loadJson(filePath, fallback) {
   if (!fs.existsSync(filePath)) return fallback;
-  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+  return JSON.parse(raw);
 }
 
 function saveJsonAtomic(filePath, data) {
