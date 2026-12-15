@@ -157,7 +157,8 @@ COPY --chown=appuser:appuser apps/web/env.awk /docker-entrypoint.d/env.awk
 COPY --chown=appuser:appuser deploy/kaneo-entrypoint.sh /usr/local/bin/kaneo-entrypoint.sh
 COPY --chown=appuser:appuser deploy/kaneo-cli.sh /usr/local/bin/kaneo
 
-RUN chmod +x /docker-entrypoint.d/05-kaneo-runtime-storage.sh /docker-entrypoint.d/env.sh /usr/local/bin/kaneo-entrypoint.sh /usr/local/bin/kaneo
+RUN sed -i 's/\r$//' /docker-entrypoint.d/05-kaneo-runtime-storage.sh /docker-entrypoint.d/env.sh /docker-entrypoint.d/env.awk /usr/local/bin/kaneo-entrypoint.sh /usr/local/bin/kaneo && \
+  chmod +x /docker-entrypoint.d/05-kaneo-runtime-storage.sh /docker-entrypoint.d/env.sh /usr/local/bin/kaneo-entrypoint.sh /usr/local/bin/kaneo
 
 ENV NODE_ENV=production
 ENV TMPDIR=/var/lib/kaneo/tmp

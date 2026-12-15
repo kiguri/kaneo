@@ -2,3 +2,5 @@
 # trailing carriage return to commitlint and every commit fails on Unix.
 .husky/* text eol=lf
 apps/docs/openapi.json text eol=lf
+*.sh text eol=lf
+*.awk text eol=lf
