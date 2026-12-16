@@ -2,7 +2,7 @@
 
 Thư mục này chứa toàn bộ cấu hình chạy Kaneo trực tiếp từ mã nguồn của nhánh `self-hosted` (build qua `Dockerfile.kaneo`), kèm service `gh-sync` (đồng bộ GitHub PR 1 chiều chỉ đọc) và tùy chọn `minio` (lưu ảnh/file đính kèm ngay trên máy bằng S3-compatible storage).
 
-> **Lưu ý bảo mật:** Vì đây là fork công khai, các file cấu hình thật (`.env`, `minio.env`, `gh-sync/config.json`, `gh-sync/kaneo.env`) đều nằm trong `.gitignore` và **không bao giờ được commit lên Git**.
+> **Lưu ý bảo mật:** Vì đây là fork công khai, các file cấu hình thật (`.env`, `minio.env`, `gh-sync/config.json`, `gh-sync/kaneo.env`, `sheets-sync/config.json`, `sheets-sync/sheets.env`) đều nằm trong `.gitignore` và **không bao giờ được commit lên Git**.
 
 ---
 
@@ -85,12 +85,14 @@ rm -f kaneo-backup.sql
 
 ---
 
-## 4. Export báo cáo tự động ra Google Sheet (`--profile sheets`)
+## 4. Export báo cáo theo tuần ra Google Sheet (`--profile sheets`)
 
 Đồng bộ 1 chiều từ Kaneo ra Google Sheet mỗi **15 phút** (chỉ push khi dữ liệu thay đổi, giữ Kaneo 100% private trong Tailscale):
-- **Tab `Report`:** Định dạng bảng báo cáo phân nhóm theo từng project (`No`, `Task`, `Status` có màu chip `Todo` / `Doing` / `In Review` / `Completed`, `Start Date`, `Deadline` định dạng `YYYY/MM/DD` theo giờ Việt Nam `GMT+7`, `Pic`, `Note`).
-- **Tab `Summary`:** Tổng hợp theo Project và theo Pic (gồm cả số task quá hạn & % hoàn thành).
-- **Tab `All_Tasks`:** Bảng phẳng đầy đủ trường (`Ticket`, `Type`, `Repo`, `Branch`, `PR Status`, `PR Links`, `Task URL`...) phục vụ Pivot Table / lọc nâng cao.
+- **Tab theo từng tuần** (VD `W52 (14-12 - 2012)`): tự động tạo ở **vị trí đầu tiên bên trái** khi sang Thứ 2 tuần mới; **không bao giờ sửa hay ghi đè các tab tuần cũ** (`W51`, `W50`, ..., `W1-2026`).
+  - Giữ đúng bố cục 8 cột: `=COUNTA(A2:A)` | `No` | `Task` | `Status` (`Todo` / `Doing` / `In Review` / `Completed` có màu) | `Start Date` | `Deadline` (kiểu Date `yyyy/mm/dd` theo `GMT+7`) | `Pic` | `Note`.
+  - Task chưa xong (`Todo` / `Doing` / `In Review`) tự động mang sang tuần mới; task `Completed` chỉ xuất hiện ở đúng tuần hoàn thành (lưu mốc trong `state.json`).
+- **Tab `Summary`** *(tắt mặc định — bật bằng `"includeSummaryTab": true`, đặt ở cuối bên phải)*: tổng hợp tuần hiện tại theo Project & theo Pic (kèm số quá hạn & `%` hoàn thành).
+- **Tab `All_Tasks`** *(tắt mặc định — bật bằng `"includeRawTab": true`)*: bảng phẳng đầy đủ trường phục vụ Pivot Table / lọc nâng cao.
 
 ### Thiết lập trong 3 phút
 1. Mở Google Sheet báo cáo của bạn → **Extensions → Apps Script** → dán toàn bộ nội dung `sheets-sync/apps-script.gs` vào `Code.gs` và lưu lại.

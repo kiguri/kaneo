@@ -96,20 +96,30 @@ function sleep(ms, signal) {
   });
 }
 
-function formatDateYmd(isoStr, timeZone) {
-  if (!isoStr) return "";
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return "";
+function getDatePartsInTz(date, timeZone) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(d);
-  const year = parts.find((p) => p.type === "year")?.value;
-  const month = parts.find((p) => p.type === "month")?.value;
-  const day = parts.find((p) => p.type === "day")?.value;
-  return year && month && day ? `${year}/${month}/${day}` : "";
+  }).formatToParts(date);
+  return {
+    year: Number(parts.find((p) => p.type === "year")?.value),
+    month: Number(parts.find((p) => p.type === "month")?.value),
+    day: Number(parts.find((p) => p.type === "day")?.value),
+  };
+}
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function formatDateYmd(isoStr, timeZone) {
+  if (!isoStr) return "";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "";
+  const { year, month, day } = getDatePartsInTz(d, timeZone);
+  return `${year}/${pad2(month)}/${pad2(day)}`;
 }
 
 function formatTimestamp(date, timeZone) {
@@ -123,6 +133,52 @@ function formatTimestamp(date, timeZone) {
     second: "2-digit",
     hour12: false,
   }).format(date);
+}
+
+/**
+ * Computes weekly tab metadata in the target timezone (Monday-based week).
+ * Tab name format: e.g. "W52 (14-12 - 2012)".
+ */
+function computeWeekInfo(date, timeZone, weeklyConfig) {
+  const { year, month, day } = getDatePartsInTz(date, timeZone);
+  const utcDay = new Date(Date.UTC(year, month - 1, day));
+  const dow = utcDay.getUTCDay() || 7; // Mon=1 .. Sun=7
+
+  // Monday of this week
+  const monday = new Date(utcDay);
+  monday.setUTCDate(utcDay.getUTCDate() - (dow - 1));
+
+  // End day of week range shown in tab title (default 7 = Sunday; set 6 for Saturday)
+  const endOffset = (Number(weeklyConfig?.weekEndDay) === 6 ? 6 : 7) - 1;
+  const weekEnd = new Date(monday);
+  weekEnd.setUTCDate(monday.getUTCDate() + endOffset);
+
+  // Standard ISO-8601 week number (Thursday determines ISO week-year)
+  const thursday = new Date(monday);
+  thursday.setUTCDate(monday.getUTCDate() + 3);
+  const isoYear = thursday.getUTCFullYear();
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4Dow = jan4.getUTCDay() || 7;
+  const isoWeek1Mon = new Date(jan4);
+  isoWeek1Mon.setUTCDate(jan4.getUTCDate() - (jan4Dow - 1));
+  const isoWeek =
+    1 + Math.round((monday.getTime() - isoWeek1Mon.getTime()) / (7 * 86400000));
+
+  const offsetMap = weeklyConfig?.weekNumberOffsetByYear || {};
+  const offset = Number(offsetMap[String(isoYear)] ?? 0);
+  const displayWeek = isoWeek + offset;
+
+  const monD = pad2(monday.getUTCDate());
+  const monM = pad2(monday.getUTCMonth() + 1);
+  const endD = pad2(weekEnd.getUTCDate());
+  const endM = pad2(weekEnd.getUTCMonth() + 1);
+
+  const tabName = `W${displayWeek} (${monD}-${monM} - ${endD}${endM})`;
+  const weekKey = `${isoYear}-W${pad2(displayWeek)}`;
+  const weekStartYmd = `${monday.getUTCFullYear()}/${monM}/${monD}`;
+  const weekEndYmd = `${weekEnd.getUTCFullYear()}/${endM}/${endD}`;
+
+  return { tabName, weekKey, isoYear, displayWeek, weekStartYmd, weekEndYmd };
 }
 
 function resolvePicName(assigneeName, picNames) {
@@ -139,12 +195,10 @@ function resolvePicName(assigneeName, picNames) {
 function cleanDescriptionToNote(rawDescription, maxLen) {
   if (!rawDescription) return "";
   let text = String(rawDescription).replace(/\r\n/g, "\n").trim();
-  // Drop auto-generated gh-sync PR header block if present so Note stays human-readable.
   if (text.startsWith("**GitHub PR:**")) {
     const sep = text.indexOf("\n---\n");
     text = sep !== -1 ? text.slice(sep + 5).trim() : "";
   }
-  // Strip common markdown markers while preserving bullet lines & line breaks.
   text = text
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "[image]")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1 ($2)")
@@ -178,6 +232,19 @@ function summarizePrStatus(externalLinks) {
     prStatus: `${agg} (${prs.length})`,
     prLinks: prs.map((l) => l.url).join("\n"),
   };
+}
+
+function inferInitialCompletedWeek(task, timeZone, weeklyConfig) {
+  // Best-effort timestamp for tasks already "done" before state tracking started:
+  // use latest external link update or task createdAt.
+  const candidates = [];
+  if (task.createdAt) candidates.push(Date.parse(task.createdAt));
+  for (const link of task.externalLinks || []) {
+    if (link.updatedAt) candidates.push(Date.parse(link.updatedAt));
+  }
+  const valid = candidates.filter((n) => Number.isFinite(n));
+  const bestDate = valid.length ? new Date(Math.max(...valid)) : new Date();
+  return computeWeekInfo(bestDate, timeZone, weeklyConfig).weekKey;
 }
 
 function createKaneoClient(apiUrl, apiKey, signal) {
@@ -281,11 +348,23 @@ async function runSyncOnce(signal) {
     ""
   ).replace(/\/+$/, "");
   const timeZone = config.timeZone || "Asia/Ho_Chi_Minh";
-  const statusLabels = { ...DEFAULT_STATUS_LABELS, ...(config.statusLabels || {}) };
+  const weeklyCfg = config.weekly || { enabled: true };
+  const weeklyEnabled = weeklyCfg.enabled !== false;
+  const now = new Date();
+  const currentWeek = computeWeekInfo(now, timeZone, weeklyCfg);
+  const todayYmd = formatDateYmd(now.toISOString(), timeZone);
+
+  const statusLabels = {
+    ...DEFAULT_STATUS_LABELS,
+    ...(config.statusLabels || {}),
+  };
   const includePlannedInReport = Boolean(config.includePlannedInReport);
   const includeArchivedInRaw = Boolean(config.includeArchivedInRaw);
   const maxNoteLength = Number(config.maxNoteLength || 600);
-  const todayYmd = formatDateYmd(new Date().toISOString(), timeZone);
+
+  const prevState = loadJson(STATE_PATH, {});
+  const completedWeeks = { ...(prevState.completedWeeks || {}) };
+  const isFirstBootstrap = !prevState.lastPushedAt;
 
   const kaneo = createKaneoClient(kaneoApiUrl, apiKey, signal);
   const [workspaceProjects, members] = await Promise.all([
@@ -298,7 +377,6 @@ async function runSyncOnce(signal) {
     if (m.id && m.name) memberNameById.set(m.id, m.name);
   }
 
-  // Respect explicit config.projects order if provided; otherwise export all workspace projects.
   const projectList =
     Array.isArray(config.projects) && config.projects.length > 0
       ? config.projects
@@ -331,6 +409,7 @@ async function runSyncOnce(signal) {
   const byProject = [];
   const byPicMap = new Map();
   const totals = emptyBucket("TOTAL");
+  let olderCompletedSkipped = 0;
 
   for (const proj of projectList) {
     const [tasks, cfValues] = await Promise.all([
@@ -348,7 +427,6 @@ async function runSyncOnce(signal) {
     const reportTasks = [];
     const projBucket = emptyBucket(proj.displayName);
 
-    // Sort: active statuses first (Doing -> In Review -> Todo -> Completed), then ticket number
     const sorted = [...tasks].sort((a, b) => {
       const oa = DEFAULT_STATUS_ORDER[a.status] ?? 99;
       const ob = DEFAULT_STATUS_ORDER[b.status] ?? 99;
@@ -358,6 +436,16 @@ async function runSyncOnce(signal) {
 
     for (const t of sorted) {
       const rawStatus = String(t.status || "").toLowerCase();
+      if (rawStatus === "done") {
+        if (!completedWeeks[t.id]) {
+          completedWeeks[t.id] = isFirstBootstrap
+            ? inferInitialCompletedWeek(t, timeZone, weeklyCfg)
+            : currentWeek.weekKey;
+        }
+      } else if (completedWeeks[t.id]) {
+        delete completedWeeks[t.id];
+      }
+
       if (rawStatus === "archived" && !includeArchivedInRaw) continue;
 
       const reportStatus = statusLabels[rawStatus] || rawStatus;
@@ -385,6 +473,7 @@ async function runSyncOnce(signal) {
       const taskUrl = clientBaseUrl
         ? `${clientBaseUrl}/dashboard/workspace/${config.workspaceId}/project/${proj.id}/task/${t.id}`
         : "";
+      const doneWeek = completedWeeks[t.id] || "";
 
       allTasks.push({
         ticket,
@@ -400,6 +489,7 @@ async function runSyncOnce(signal) {
         priority: t.priority || "no-priority",
         startDate,
         deadline,
+        completedWeek: doneWeek,
         overdue: isOverdue,
         prStatus,
         prLinks,
@@ -411,6 +501,18 @@ async function runSyncOnce(signal) {
         rawStatus !== "archived" &&
         (includePlannedInReport || rawStatus !== "planned");
       if (!includeInReport) continue;
+
+      // In weekly mode, only include Completed tasks finished in the current week
+      // (all unfinished tasks Todo/Doing/In Review always carry forward).
+      if (
+        weeklyEnabled &&
+        rawStatus === "done" &&
+        doneWeek &&
+        doneWeek !== currentWeek.weekKey
+      ) {
+        olderCompletedSkipped += 1;
+        continue;
+      }
 
       reportTasks.push({
         no: reportTasks.length + 1,
@@ -439,13 +541,20 @@ async function runSyncOnce(signal) {
   }
 
   const byPic = [...byPicMap.values()].sort((a, b) => b.total - a.total);
+  const weekTabName = weeklyEnabled
+    ? currentWeek.tabName
+    : config.tabs?.report || "Report";
+
   const stableBody = {
+    weekTabName,
+    insertWeekTabFirst: weeklyEnabled,
     tabs: config.tabs || {
       report: "Report",
       summary: "Summary",
       raw: "All_Tasks",
     },
-    includeRawTab: config.includeRawTab !== false,
+    includeSummaryTab: config.includeSummaryTab === true,
+    includeRawTab: config.includeRawTab === true,
     groups,
     summary: { byProject, byPic, totals },
     allTasks,
@@ -454,18 +563,17 @@ async function runSyncOnce(signal) {
   const digest = createHash("sha256")
     .update(JSON.stringify(stableBody))
     .digest("hex");
-  const prevState = loadJson(STATE_PATH, {});
 
   if (!DRY_RUN && !FORCE && prevState.lastDigest === digest) {
     console.log(
-      `${new Date().toISOString()} [kaneo-sheets-sync] unchanged (report_tasks=${totals.total}, raw_tasks=${allTasks.length}) — skipped push`,
+      `${now.toISOString()} [kaneo-sheets-sync] tab="${weekTabName}" unchanged (week_tasks=${totals.total}, older_done_skipped=${olderCompletedSkipped}) — skipped push`,
     );
     return;
   }
 
   if (DRY_RUN) {
     console.log(
-      `[kaneo-sheets-sync dry-run] groups=${groups.length} report_tasks=${totals.total} raw_tasks=${allTasks.length}`,
+      `[kaneo-sheets-sync dry-run] tab="${weekTabName}" (${currentWeek.weekKey}) groups=${groups.length} week_tasks=${totals.total} older_done_skipped=${olderCompletedSkipped} raw_tasks=${allTasks.length}`,
     );
     for (const g of groups) {
       console.log(`  [${g.name}] ${g.tasks.length} tasks`);
@@ -480,7 +588,7 @@ async function runSyncOnce(signal) {
 
   const payload = {
     secret: syncSecret,
-    generatedAt: `${formatTimestamp(new Date(), timeZone)} (${timeZone})`,
+    generatedAt: `${formatTimestamp(now, timeZone)} (${timeZone})`,
     ...stableBody,
   };
 
@@ -506,13 +614,13 @@ async function runSyncOnce(signal) {
 
   saveJsonAtomic(STATE_PATH, {
     lastDigest: digest,
-    lastPushedAt: new Date().toISOString(),
-    reportTasks: totals.total,
-    rawTasks: allTasks.length,
+    lastWeekTab: weekTabName,
+    lastPushedAt: now.toISOString(),
+    completedWeeks,
   });
 
   console.log(
-    `${new Date().toISOString()} [kaneo-sheets-sync] pushed OK: groups=${groups.length} report_tasks=${totals.total} raw_tasks=${allTasks.length}`,
+    `${now.toISOString()} [kaneo-sheets-sync] pushed OK: tab="${weekTabName}" week_tasks=${totals.total} older_done_skipped=${olderCompletedSkipped} raw_tasks=${allTasks.length}`,
   );
 }
 

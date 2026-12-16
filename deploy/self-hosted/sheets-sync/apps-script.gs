@@ -1,17 +1,22 @@
 /**
- * Kaneo -> Google Sheets Report Sync (Apps Script Web App)
+ * Kaneo -> Google Sheets Weekly Report Sync (Apps Script Web App)
+ *
+ * Weekly multi-tab report layout:
+ * - Creates/updates ONLY the current week's tab (e.g. "W52 (14-12 - 2012)") at position 0 (leftmost).
+ * - Never modifies historical weekly tabs (W51, W50, ..., W1-2026).
+ * - Columns A-H: [=COUNTA(A2:A)] | No | Task | Status | Start Date | Deadline | Pic | Note
+ * - Optional Summary & All_Tasks tabs are placed at the far right if enabled.
  *
  * Setup:
  * 1. Open your Google Sheet -> Extensions -> Apps Script.
  * 2. Paste this file into Code.gs and save.
  * 3. Project Settings (gear icon) -> Script Properties -> Add:
  *      Property: SYNC_SECRET
- *      Value:    <same random secret as SHEETS_SYNC_SECRET in sheets.env>
+ *      Value:    <same secret as SHEETS_SYNC_SECRET in sheets.env>
  * 4. Deploy -> New deployment -> Web app:
  *      Execute as: Me
  *      Who has access: Anyone
- *    Copy the Web App URL (https://script.google.com/macros/s/.../exec)
- *    into SHEETS_WEBAPP_URL in sheets.env.
+ *    Copy the Web App URL into SHEETS_WEBAPP_URL in sheets.env.
  */
 
 const REPORT_COLORS = {
@@ -26,6 +31,7 @@ const REPORT_COLORS = {
     Todo: { bg: "#E8EAED", fg: "#3C4043" },
     Doing: { bg: "#C9E2F8", fg: "#1155CC" },
     "In Review": { bg: "#E6D5F3", fg: "#674EA7" },
+    Pending: { bg: "#FEF3C7", fg: "#B45309" },
     Completed: { bg: "#CBEAD1", fg: "#137333" },
   },
 };
@@ -50,14 +56,31 @@ function doPost(e) {
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const tabs = payload.tabs || {};
-    const reportTabName = tabs.report || "Report";
+    const reportTabName = payload.weekTabName || tabs.report || "Report";
+    const insertReportFirst = payload.insertWeekTabFirst !== false;
     const summaryTabName = tabs.summary || "Summary";
     const rawTabName = tabs.raw || "All_Tasks";
 
-    const reportRows = renderReportSheet(ss, reportTabName, payload.groups || []);
-    const summaryRows = renderSummarySheet(ss, summaryTabName, payload.summary || {}, payload.generatedAt || "");
+    const reportRows = renderReportSheet(
+      ss,
+      reportTabName,
+      payload.groups || [],
+      insertReportFirst,
+    );
+
+    const summaryRows =
+      payload.includeSummaryTab === true
+        ? renderSummarySheet(
+            ss,
+            summaryTabName,
+            payload.summary || {},
+            payload.generatedAt || "",
+            reportTabName,
+          )
+        : 0;
+
     const rawRows =
-      payload.includeRawTab !== false
+      payload.includeRawTab === true
         ? renderRawTasksSheet(ss, rawTabName, payload.allTasks || [])
         : 0;
 
@@ -66,8 +89,14 @@ function doPost(e) {
       updatedAt: new Date().toISOString(),
       tabs: {
         report: { name: reportTabName, rows: reportRows },
-        summary: { name: summaryTabName, rows: summaryRows },
-        raw: payload.includeRawTab !== false ? { name: rawTabName, rows: rawRows } : null,
+        summary:
+          payload.includeSummaryTab === true
+            ? { name: summaryTabName, rows: summaryRows }
+            : null,
+        raw:
+          payload.includeRawTab === true
+            ? { name: rawTabName, rows: rawRows }
+            : null,
       },
     });
   } catch (err) {
@@ -81,10 +110,14 @@ function jsonOut(obj) {
   );
 }
 
-function getOrCreateSheet(ss, name) {
+function getOrCreateSheet(ss, name, insertIndex) {
   let sheet = ss.getSheetByName(name);
   if (!sheet) {
-    sheet = ss.insertSheet(name);
+    if (typeof insertIndex === "number") {
+      sheet = ss.insertSheet(name, insertIndex);
+    } else {
+      sheet = ss.insertSheet(name);
+    }
   }
   return sheet;
 }
@@ -94,23 +127,36 @@ function resetSheet(sheet) {
   for (let i = 0; i < bandings.length; i++) {
     bandings[i].remove();
   }
+  const maxRows = sheet.getMaxRows();
+  const maxCols = sheet.getMaxColumns();
+  if (maxRows > 0 && maxCols > 0) {
+    sheet.getRange(1, 1, maxRows, maxCols).clearDataValidations();
+  }
   sheet.clear();
   sheet.clearConditionalFormatRules();
 }
 
+function parseYmdDate(val, timeZone) {
+  if (!val) return "";
+  const m = /^(\d{4})[/-](\d{2})[/-](\d{2})$/.exec(String(val).trim());
+  if (!m) return val;
+  const normalized = m[1] + "/" + m[2] + "/" + m[3];
+  return Utilities.parseDate(normalized, timeZone || "UTC", "yyyy/MM/dd");
+}
+
 /**
- * Renders the main Report tab matching the PODLOVERS REPORT layout:
+ * Renders a weekly report tab:
  * Cols A-H: [=COUNTA(A2:A)] | No | Task | Status | Start Date | Deadline | Pic | Note
  */
-function renderReportSheet(ss, sheetName, groups) {
-  const sheet = getOrCreateSheet(ss, sheetName);
+function renderReportSheet(ss, sheetName, groups, insertFirst) {
+  const sheet = getOrCreateSheet(ss, sheetName, insertFirst ? 0 : ss.getNumSheets());
+  const tz = ss.getSpreadsheetTimeZone();
   resetSheet(sheet);
 
   const values = [];
   const sectionRowIndices = [];
   const taskRowIndices = [];
 
-  // Row 1: Header (A1 holds formula counting non-empty project group headers in Col A)
   values.push(["=COUNTA(A2:A)", "No", "Task", "Status", "Start Date", "Deadline", "Pic", "Note"]);
 
   for (let g = 0; g < groups.length; g++) {
@@ -118,7 +164,7 @@ function renderReportSheet(ss, sheetName, groups) {
     const tasks = group.tasks || [];
     if (tasks.length === 0 && group.hideWhenEmpty) continue;
 
-    sectionRowIndices.push(values.length + 1); // 1-based row index
+    sectionRowIndices.push(values.length + 1);
     values.push([group.name || "", "", "", "", "", "", "", ""]);
 
     for (let i = 0; i < tasks.length; i++) {
@@ -129,8 +175,8 @@ function renderReportSheet(ss, sheetName, groups) {
         t.no !== undefined && t.no !== null ? t.no : i + 1,
         t.title || "",
         t.status || "Todo",
-        t.startDate || "",
-        t.deadline || "",
+        parseYmdDate(t.startDate, tz),
+        parseYmdDate(t.deadline, tz),
         t.pic || "",
         t.note || "",
       ]);
@@ -156,7 +202,6 @@ function renderReportSheet(ss, sheetName, groups) {
   sheet.setFrozenRows(1);
   sheet.setRowHeight(1, 32);
 
-  // Build row backgrounds & styling for body rows
   if (totalRows > 1) {
     const bodyRows = totalRows - 1;
     const bgMatrix = [];
@@ -168,16 +213,35 @@ function renderReportSheet(ss, sheetName, groups) {
       sectionSet[sectionRowIndices[s]] = true;
     }
 
+    const statusColors = REPORT_COLORS.statuses;
     for (let r = 2; r <= totalRows; r++) {
       if (sectionSet[r]) {
         bgMatrix.push(Array(totalCols).fill(REPORT_COLORS.sectionBg));
-        weightMatrix.push(["bold", "normal", "normal", "normal", "normal", "normal", "normal", "normal"]);
+        weightMatrix.push([
+          "bold",
+          "normal",
+          "normal",
+          "normal",
+          "normal",
+          "normal",
+          "normal",
+          "normal",
+        ]);
         fgMatrix.push(Array(totalCols).fill(REPORT_COLORS.sectionFg));
       } else {
         const bg = r % 2 === 1 ? REPORT_COLORS.zebraOdd : REPORT_COLORS.zebraEven;
-        bgMatrix.push(Array(totalCols).fill(bg));
-        weightMatrix.push(Array(totalCols).fill("normal"));
-        fgMatrix.push(Array(totalCols).fill("#202124"));
+        const rowBg = Array(totalCols).fill(bg);
+        const rowWeight = Array(totalCols).fill("normal");
+        const rowFg = Array(totalCols).fill("#202124");
+        const st = values[r - 1][3];
+        if (statusColors[st]) {
+          rowBg[3] = statusColors[st].bg;
+          rowFg[3] = statusColors[st].fg;
+          rowWeight[3] = "bold";
+        }
+        bgMatrix.push(rowBg);
+        weightMatrix.push(rowWeight);
+        fgMatrix.push(rowFg);
       }
     }
 
@@ -196,36 +260,27 @@ function renderReportSheet(ss, sheetName, groups) {
       SpreadsheetApp.BorderStyle.SOLID,
     );
 
-    // Column alignments & wrapping
     sheet.getRange(2, 1, bodyRows, 1).setHorizontalAlignment("left");
     sheet.getRange(2, 2, bodyRows, 1).setHorizontalAlignment("right");
     sheet.getRange(2, 3, bodyRows, 1).setHorizontalAlignment("left").setWrap(true);
     sheet.getRange(2, 4, bodyRows, 1).setHorizontalAlignment("center");
-    sheet.getRange(2, 5, bodyRows, 2).setHorizontalAlignment("center").setNumberFormat("@");
+    sheet
+      .getRange(2, 5, bodyRows, 2)
+      .setHorizontalAlignment("center")
+      .setNumberFormat("yyyy/mm/dd");
     sheet.getRange(2, 7, bodyRows, 1).setHorizontalAlignment("center");
     sheet.getRange(2, 8, bodyRows, 1).setHorizontalAlignment("left").setWrap(true);
 
-    // Status dropdown validation on task rows + color formatting
-    const statusList = ["Todo", "Doing", "In Review", "Completed"];
+    const statusList = ["Todo", "Doing", "In Review", "Pending", "Completed"];
     const rule = SpreadsheetApp.newDataValidation()
       .requireValueInList(statusList, true)
       .setAllowInvalid(true)
       .build();
 
-    const statusColors = REPORT_COLORS.statuses;
     for (let i = 0; i < taskRowIndices.length; i++) {
-      const rowNum = taskRowIndices[i];
-      const cell = sheet.getRange(rowNum, 4);
-      cell.setDataValidation(rule);
-      const val = values[rowNum - 1][3];
-      if (statusColors[val]) {
-        cell.setBackground(statusColors[val].bg);
-        cell.setFontColor(statusColors[val].fg);
-        cell.setFontWeight("bold");
-      }
+      sheet.getRange(taskRowIndices[i], 4).setDataValidation(rule);
     }
 
-    // Conditional formatting so manual dropdown edits keep exact colors too
     const statusRange = sheet.getRange(2, 4, bodyRows, 1);
     const cfRules = statusList.map(function (st) {
       return SpreadsheetApp.newConditionalFormatRule()
@@ -238,13 +293,12 @@ function renderReportSheet(ss, sheetName, groups) {
     });
     sheet.setConditionalFormatRules(cfRules);
 
+    sheet.autoResizeRows(2, bodyRows);
     for (let s = 0; s < sectionRowIndices.length; s++) {
       sheet.setRowHeight(sectionRowIndices[s], 28);
     }
-    sheet.autoResizeRows(2, bodyRows);
   }
 
-  // Clean column widths matching PODLOVERS REPORT
   const widths = [130, 42, 390, 110, 105, 105, 95, 420];
   for (let c = 0; c < widths.length; c++) {
     sheet.setColumnWidth(c + 1, widths[c]);
@@ -254,17 +308,25 @@ function renderReportSheet(ss, sheetName, groups) {
 }
 
 /**
- * Renders the Summary tab (overview by Project and by Pic, including overdue counts).
+ * Renders Summary tab at the far right (current week breakdown by Project and Pic).
  */
-function renderSummarySheet(ss, sheetName, summary, generatedAt) {
-  const sheet = getOrCreateSheet(ss, sheetName);
+function renderSummarySheet(ss, sheetName, summary, generatedAt, weekTabName) {
+  const sheet = getOrCreateSheet(ss, sheetName, ss.getNumSheets());
   resetSheet(sheet);
 
   const rows = [];
-  rows.push(["KANEO REPORT SUMMARY", "", "", "", "", "", "Updated:", generatedAt]);
+  rows.push([
+    "KANEO WEEKLY SUMMARY — " + (weekTabName || ""),
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Updated:",
+    generatedAt,
+  ]);
   rows.push(["", "", "", "", "", "", "", ""]);
 
-  // Table 1: By Project
   rows.push(["By Project", "Total", "Todo", "Doing", "In Review", "Completed", "Overdue", "Done %"]);
   const byProject = summary.byProject || [];
   for (let i = 0; i < byProject.length; i++) {
@@ -280,7 +342,14 @@ function renderSummarySheet(ss, sheetName, summary, generatedAt) {
       p.total > 0 ? p.completed / p.total : 0,
     ]);
   }
-  const totals = summary.totals || { total: 0, todo: 0, doing: 0, inReview: 0, completed: 0, overdue: 0 };
+  const totals = summary.totals || {
+    total: 0,
+    todo: 0,
+    doing: 0,
+    inReview: 0,
+    completed: 0,
+    overdue: 0,
+  };
   rows.push([
     "TOTAL",
     totals.total,
@@ -294,7 +363,6 @@ function renderSummarySheet(ss, sheetName, summary, generatedAt) {
 
   rows.push(["", "", "", "", "", "", "", ""]);
 
-  // Table 2: By Pic
   const picHeaderRow = rows.length + 1;
   rows.push(["By Pic", "Total", "Todo", "Doing", "In Review", "Completed", "Overdue", "Done %"]);
   const byPic = summary.byPic || [];
@@ -318,22 +386,30 @@ function renderSummarySheet(ss, sheetName, summary, generatedAt) {
   range.setFontSize(10);
   range.setVerticalAlignment("middle");
 
-  // Title banner
-  sheet.getRange(1, 1, 1, 8).setBackground(REPORT_COLORS.headerBg).setFontColor("#FFFFFF").setFontWeight("bold");
+  sheet
+    .getRange(1, 1, 1, 8)
+    .setBackground(REPORT_COLORS.headerBg)
+    .setFontColor("#FFFFFF")
+    .setFontWeight("bold");
   sheet.setRowHeight(1, 32);
 
-  // Table headers
-  sheet.getRange(3, 1, 1, 8).setBackground(REPORT_COLORS.sectionBg).setFontColor(REPORT_COLORS.sectionFg).setFontWeight("bold");
+  sheet
+    .getRange(3, 1, 1, 8)
+    .setBackground(REPORT_COLORS.sectionBg)
+    .setFontColor(REPORT_COLORS.sectionFg)
+    .setFontWeight("bold");
   const totalRowIdx = 4 + byProject.length;
   sheet.getRange(totalRowIdx, 1, 1, 8).setBackground("#F2F5FA").setFontWeight("bold");
 
-  sheet.getRange(picHeaderRow, 1, 1, 8).setBackground(REPORT_COLORS.sectionBg).setFontColor(REPORT_COLORS.sectionFg).setFontWeight("bold");
+  sheet
+    .getRange(picHeaderRow, 1, 1, 8)
+    .setBackground(REPORT_COLORS.sectionBg)
+    .setFontColor(REPORT_COLORS.sectionFg)
+    .setFontWeight("bold");
 
-  // Align numbers & percentages
   sheet.getRange(4, 2, rows.length - 3, 6).setHorizontalAlignment("center");
   sheet.getRange(4, 8, rows.length - 3, 1).setNumberFormat("0%").setHorizontalAlignment("center");
 
-  // Highlight overdue > 0 in soft red
   const overdueRange = sheet.getRange(4, 7, rows.length - 3, 1);
   const overdueRule = SpreadsheetApp.newConditionalFormatRule()
     .whenNumberGreaterThan(0)
@@ -354,10 +430,11 @@ function renderSummarySheet(ss, sheetName, summary, generatedAt) {
 }
 
 /**
- * Renders All_Tasks raw table (for Pivot Tables / QUERY / filtering by Type, Repo, Branch, PR).
+ * Renders All_Tasks raw table at the far right (if enabled).
  */
 function renderRawTasksSheet(ss, sheetName, tasks) {
-  const sheet = getOrCreateSheet(ss, sheetName);
+  const sheet = getOrCreateSheet(ss, sheetName, ss.getNumSheets());
+  const tz = ss.getSpreadsheetTimeZone();
   resetSheet(sheet);
 
   const headers = [
@@ -374,6 +451,7 @@ function renderRawTasksSheet(ss, sheetName, tasks) {
     "Priority",
     "Start Date",
     "Deadline",
+    "Completed Week",
     "Overdue",
     "PR Status",
     "PR Links",
@@ -396,8 +474,9 @@ function renderRawTasksSheet(ss, sheetName, tasks) {
       t.repo || "",
       t.branch || "",
       t.priority || "",
-      t.startDate || "",
-      t.deadline || "",
+      parseYmdDate(t.startDate, tz),
+      parseYmdDate(t.deadline, tz),
+      t.completedWeek || "",
       t.overdue ? "YES" : "",
       t.prStatus || "",
       t.prLinks || "",
@@ -421,7 +500,10 @@ function renderRawTasksSheet(ss, sheetName, tasks) {
   sheet.setRowHeight(1, 30);
 
   if (rows.length > 1) {
-    sheet.getRange(2, 12, rows.length - 1, 2).setNumberFormat("@").setHorizontalAlignment("center");
+    sheet
+      .getRange(2, 12, rows.length - 1, 2)
+      .setNumberFormat("yyyy/mm/dd")
+      .setHorizontalAlignment("center");
   }
 
   return rows.length;

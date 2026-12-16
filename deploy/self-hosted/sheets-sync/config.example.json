@@ -3,12 +3,19 @@
   "kaneoClientUrl": "https://<host>.<tailnet>.ts.net",
   "workspaceId": "<kaneo-workspace-id>",
   "timeZone": "Asia/Ho_Chi_Minh",
+  "weekly": {
+    "enabled": true,
+    "weekEndDay": 7,
+    "weekNumberOffsetByYear": {
+      "2026": 1
+    }
+  },
   "includePlannedInReport": false,
   "includeArchivedInRaw": false,
-  "includeRawTab": true,
+  "includeSummaryTab": false,
+  "includeRawTab": false,
   "maxNoteLength": 600,
   "tabs": {
-    "report": "Report",
     "summary": "Summary",
     "raw": "All_Tasks"
   },
