@@ -78,8 +78,34 @@ services:
       timeout: 5s
       retries: 3
 
+  # Optional Google Sheets report sync (outbound push to Apps Script Web App every 15 min).
+  # Start with: kiri compose --profile sheets up -d (can combine with --profile minio).
+  sheets-sync:
+    profiles: ["sheets"]
+    image: kaneo-local:self-hosted
+    entrypoint: ["node", "/sync/sync.mjs", "--daemon"]
+    restart: unless-stopped
+    depends_on:
+      kaneo:
+        condition: service_healthy
+    env_file:
+      - ./sheets-sync/sheets.env
+    environment:
+      KANEO_API_URL: http://kaneo:5173/api
+      KANEO_CLIENT_URL: ${KANEO_CLIENT_URL:-}
+      KANEO_SHEETS_SYNC_DIR: /sync
+      KANEO_SHEETS_STATE_PATH: /var/lib/kaneo/state.json
+      SYNC_INTERVAL_SECONDS: "900"
+    volumes:
+      - ./sheets-sync/config.json:/sync/config.json:ro
+      - ./sheets-sync/sync.mjs:/sync/sync.mjs:ro
+      - sheets_sync_state:/var/lib/kaneo
+    healthcheck:
+      disable: true
+
 volumes:
   postgres_data:
   kaneo_data:
   gh_sync_state:
   minio_data:
+  sheets_sync_state:

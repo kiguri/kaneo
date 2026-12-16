@@ -85,7 +85,32 @@ rm -f kaneo-backup.sql
 
 ---
 
-## 4. Kết nối MCP (`@kaneo/mcp`) cho AI agent
+## 4. Export báo cáo tự động ra Google Sheet (`--profile sheets`)
+
+Đồng bộ 1 chiều từ Kaneo ra Google Sheet mỗi **15 phút** (chỉ push khi dữ liệu thay đổi, giữ Kaneo 100% private trong Tailscale):
+- **Tab `Report`:** Định dạng bảng báo cáo phân nhóm theo từng project (`No`, `Task`, `Status` có màu chip `Todo` / `Doing` / `In Review` / `Completed`, `Start Date`, `Deadline` định dạng `YYYY/MM/DD` theo giờ Việt Nam `GMT+7`, `Pic`, `Note`).
+- **Tab `Summary`:** Tổng hợp theo Project và theo Pic (gồm cả số task quá hạn & % hoàn thành).
+- **Tab `All_Tasks`:** Bảng phẳng đầy đủ trường (`Ticket`, `Type`, `Repo`, `Branch`, `PR Status`, `PR Links`, `Task URL`...) phục vụ Pivot Table / lọc nâng cao.
+
+### Thiết lập trong 3 phút
+1. Mở Google Sheet báo cáo của bạn → **Extensions → Apps Script** → dán toàn bộ nội dung `sheets-sync/apps-script.gs` vào `Code.gs` và lưu lại.
+2. Trong Apps Script: **Project Settings** (biểu tượng bánh răng) → **Script Properties** → thêm property tên **`SYNC_SECRET`** với một chuỗi ngẫu nhiên tự chọn.
+3. Bấm **Deploy → New deployment → Web app**:
+   - **Execute as:** `Me`
+   - **Who has access:** `Anyone`
+   - Bấm **Deploy** (duyệt quyền lần đầu) rồi copy **Web app URL** (`https://script.google.com/macros/s/.../exec`).
+4. Trong `deploy/self-hosted/`:
+   - Copy `sheets-sync/config.example.json` → `sheets-sync/config.json` (điền `workspaceId`, danh sách `projects` + `displayName`, bảng tên ngắn `picNames`).
+   - Copy `sheets-sync/sheets.env.example` → `sheets-sync/sheets.env` (điền `KANEO_API_KEY`, `SHEETS_WEBAPP_URL`, `SHEETS_SYNC_SECRET` trùng với `SYNC_SECRET`).
+5. Bật service:
+   ```bash
+   kiri compose --profile minio --profile sheets up -d
+   kiri compose logs --tail=20 sheets-sync
+   ```
+
+---
+
+## 5. Kết nối MCP (`@kaneo/mcp`) cho AI agent
 ```bash
 chmod +x gh-sync/kaneo-mcp.sh
 ```
@@ -93,7 +118,7 @@ Khai báo đường dẫn tuyệt đối `<path>/kaneo/deploy/self-hosted/gh-syn
 
 ---
 
-## 5. Quy trình Update
+## 6. Quy trình Update
 
 ### Kéo bản mới từ upstream `usekaneo/kaneo` và rebuild
 ```bash

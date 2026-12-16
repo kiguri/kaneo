@@ -3,6 +3,9 @@ minio.env
 gh-sync/config.json
 gh-sync/kaneo.env
 gh-sync/state.json
+sheets-sync/config.json
+sheets-sync/sheets.env
+sheets-sync/state.json
 *.sql
 *.dump
 *.pem

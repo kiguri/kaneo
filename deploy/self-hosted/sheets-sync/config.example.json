@@ -1,0 +1,31 @@
+{
+  "kaneoApiUrl": "http://127.0.0.1:15173/api",
+  "kaneoClientUrl": "https://<host>.<tailnet>.ts.net",
+  "workspaceId": "<kaneo-workspace-id>",
+  "timeZone": "Asia/Ho_Chi_Minh",
+  "includePlannedInReport": false,
+  "includeArchivedInRaw": false,
+  "includeRawTab": true,
+  "maxNoteLength": 600,
+  "tabs": {
+    "report": "Report",
+    "summary": "Summary",
+    "raw": "All_Tasks"
+  },
+  "statusLabels": {
+    "to-do": "Todo",
+    "in-progress": "Doing",
+    "in-review": "In Review",
+    "done": "Completed"
+  },
+  "picNames": {
+    "Full Name A": "ShortA",
+    "Full Name B": "ShortB"
+  },
+  "projects": [
+    {
+      "slug": "PRJ",
+      "displayName": "Project Display Name"
+    }
+  ]
+}
