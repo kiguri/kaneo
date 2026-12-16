@@ -300,6 +300,8 @@ function createKaneoClient(apiUrl, apiKey, signal) {
     listWorkspaceMembers: (workspaceId) =>
       get(`/workspace/${encodeURIComponent(workspaceId)}/members`),
     listProjectTasks,
+    listProjectRelations: (projectId) =>
+      get(`/task-relation/project/${encodeURIComponent(projectId)}`),
     listCustomFieldValues: (projectId) =>
       get(`/custom-field/project/${encodeURIComponent(projectId)}/values`),
   };
@@ -415,9 +417,10 @@ async function runSyncOnce(signal) {
   let olderCompletedSkipped = 0;
 
   for (const proj of projectList) {
-    const [tasks, cfValues] = await Promise.all([
+    const [tasks, cfValues, relations] = await Promise.all([
       kaneo.listProjectTasks(proj.id),
       kaneo.listCustomFieldValues(proj.id),
+      kaneo.listProjectRelations(proj.id).catch(() => []),
     ]);
 
     const branchByTask = new Map();
@@ -427,15 +430,35 @@ async function runSyncOnce(signal) {
       }
     }
 
-    const reportTasks = [];
-    const projBucket = emptyBucket(proj.displayName);
+    const taskById = new Map();
+    for (const t of tasks) {
+      if (t.id) taskById.set(t.id, t);
+    }
 
-    const sorted = [...tasks].sort((a, b) => {
+    // Build child -> parent mapping from project subtask relations
+    const parentByChild = new Map();
+    for (const rel of Array.isArray(relations) ? relations : []) {
+      if (rel.relationType !== "subtask") continue;
+      if (!rel.sourceTaskId || !rel.targetTaskId) continue;
+      if (rel.sourceTaskId === rel.targetTaskId) continue;
+      if (!taskById.has(rel.sourceTaskId) || !taskById.has(rel.targetTaskId)) {
+        continue;
+      }
+      if (!parentByChild.has(rel.targetTaskId)) {
+        parentByChild.set(rel.targetTaskId, rel.sourceTaskId);
+      }
+    }
+
+    const compareTask = (a, b) => {
       const oa = DEFAULT_STATUS_ORDER[a.status] ?? 99;
       const ob = DEFAULT_STATUS_ORDER[b.status] ?? 99;
       if (oa !== ob) return oa - ob;
       return (a.number ?? 0) - (b.number ?? 0);
-    });
+    };
+
+    const sorted = [...tasks].sort(compareTask);
+    const infoById = new Map();
+    const eligibleIds = new Set();
 
     for (const t of sorted) {
       const rawStatus = String(t.status || "").toLowerCase();
@@ -473,6 +496,9 @@ async function runSyncOnce(signal) {
         .join(", ");
       const { prStatus, prLinks } = summarizePrStatus(t.externalLinks);
       const ticket = `${proj.slug}-${t.number}`;
+      const parentId = parentByChild.get(t.id);
+      const parentTask = parentId ? taskById.get(parentId) : null;
+      const parentTicket = parentTask ? `${proj.slug}-${parentTask.number}` : "";
       const taskUrl = clientBaseUrl
         ? `${clientBaseUrl}/dashboard/workspace/${config.workspaceId}/project/${proj.id}/task/${t.id}`
         : "";
@@ -480,6 +506,7 @@ async function runSyncOnce(signal) {
 
       allTasks.push({
         ticket,
+        parentTicket,
         project: proj.displayName,
         title: t.title || "",
         reportStatus,
@@ -500,9 +527,22 @@ async function runSyncOnce(signal) {
         taskUrl,
       });
 
-      const includeInReport =
-        rawStatus !== "archived" &&
-        (includePlannedInReport || rawStatus !== "planned");
+      if (rawStatus === "archived") continue;
+
+      infoById.set(t.id, {
+        task: t,
+        rawStatus,
+        reportStatus,
+        pic,
+        startDate,
+        deadline,
+        isOverdue,
+        note,
+        ticket,
+        parentTicket,
+      });
+
+      const includeInReport = includePlannedInReport || rawStatus !== "planned";
       if (!includeInReport) continue;
 
       // In weekly mode, only include Completed tasks finished in the current week
@@ -517,22 +557,103 @@ async function runSyncOnce(signal) {
         continue;
       }
 
+      eligibleIds.add(t.id);
+    }
+
+    // Keep parent tasks in the report whenever any of their subtasks are visible
+    // this week so subtasks are never left ungrouped.
+    const visibleIds = new Set(eligibleIds);
+    for (const id of eligibleIds) {
+      let cur = parentByChild.get(id);
+      const seen = new Set([id]);
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        if (infoById.has(cur)) visibleIds.add(cur);
+        cur = parentByChild.get(cur);
+      }
+    }
+
+    // Group visible subtasks under their parent within the same project
+    const childrenByParent = new Map();
+    const rootIds = [];
+    for (const id of visibleIds) {
+      const parentId = parentByChild.get(id);
+      if (parentId && visibleIds.has(parentId)) {
+        if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
+        childrenByParent.get(parentId).push(id);
+      } else {
+        rootIds.push(id);
+      }
+    }
+
+    const sortIds = (ids) =>
+      ids.sort((a, b) => compareTask(infoById.get(a).task, infoById.get(b).task));
+    sortIds(rootIds);
+    for (const list of childrenByParent.values()) sortIds(list);
+
+    const reportTasks = [];
+    const projBucket = emptyBucket(proj.displayName);
+    const placed = new Set();
+
+    function emitTask(id, noStr, depth) {
+      if (placed.has(id)) return;
+      placed.add(id);
+
+      const info = infoById.get(id);
+      const children = (childrenByParent.get(id) || []).filter(
+        (cid) => !placed.has(cid),
+      );
+      const isParent = children.length > 0;
+
+      let displayTitle = String(info.task.title || "").trim();
+      if (isParent) {
+        const sc = info.task.subtaskCounts;
+        const totalSubs =
+          sc && Number(sc.total) > 0 ? Number(sc.total) : children.length;
+        const doneSubs =
+          sc && Number(sc.total) > 0
+            ? Number(sc.completed || 0)
+            : children.filter((cid) => infoById.get(cid)?.rawStatus === "done")
+                .length;
+        displayTitle = `${displayTitle} (${doneSubs}/${totalSubs})`;
+      }
+
       reportTasks.push({
-        no: reportTasks.length + 1,
-        ticket,
-        title: t.title || "",
-        status: reportStatus,
-        startDate,
-        deadline,
-        pic,
-        note: includeNoteInReport ? note : "",
+        no: noStr,
+        ticket: info.ticket,
+        parentTicket: info.parentTicket,
+        depth,
+        isParent,
+        title: displayTitle,
+        status: info.reportStatus,
+        startDate: info.startDate,
+        deadline: info.deadline,
+        pic: info.pic,
+        note: includeNoteInReport ? info.note : "",
       });
 
-      addTaskToBucket(projBucket, reportStatus, isOverdue);
-      addTaskToBucket(totals, reportStatus, isOverdue);
-      const picKey = pic || "(Unassigned)";
+      addTaskToBucket(projBucket, info.reportStatus, info.isOverdue);
+      addTaskToBucket(totals, info.reportStatus, info.isOverdue);
+      const picKey = info.pic || "(Unassigned)";
       if (!byPicMap.has(picKey)) byPicMap.set(picKey, emptyBucket(picKey));
-      addTaskToBucket(byPicMap.get(picKey), reportStatus, isOverdue);
+      addTaskToBucket(byPicMap.get(picKey), info.reportStatus, info.isOverdue);
+
+      for (let idx = 0; idx < children.length; idx++) {
+        emitTask(children[idx], `${noStr}.${idx + 1}`, depth + 1);
+      }
+    }
+
+    let rootNo = 0;
+    for (const id of rootIds) {
+      if (placed.has(id)) continue;
+      rootNo += 1;
+      emitTask(id, String(rootNo), 0);
+    }
+    // Fallback for any disconnected cycle so no visible task is dropped
+    for (const id of visibleIds) {
+      if (placed.has(id)) continue;
+      rootNo += 1;
+      emitTask(id, String(rootNo), 0);
     }
 
     groups.push({
@@ -580,9 +701,10 @@ async function runSyncOnce(signal) {
     );
     for (const g of groups) {
       console.log(`  [${g.name}] ${g.tasks.length} tasks`);
-      for (const t of g.tasks.slice(0, 5)) {
+      for (const t of g.tasks.slice(0, 15)) {
+        const prefix = t.depth > 0 ? `${"  ".repeat(t.depth)}↳ ` : "";
         console.log(
-          `    #${t.no} [${t.status}] ${t.startDate || "-"}..${t.deadline || "-"} (${t.pic || "-"}) ${t.title}`,
+          `    #${t.no} [${t.status}] ${t.startDate || "-"}..${t.deadline || "-"} (${t.pic || "-"}) ${prefix}${t.title}`,
         );
       }
     }
