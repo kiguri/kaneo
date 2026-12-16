@@ -88,8 +88,8 @@ rm -f kaneo-backup.sql
 ## 4. Export báo cáo theo tuần ra Google Sheet (`--profile sheets`)
 
 Đồng bộ 1 chiều từ Kaneo ra Google Sheet mỗi **15 phút** (chỉ push khi dữ liệu thay đổi, giữ Kaneo 100% private trong Tailscale):
-- **Tab theo từng tuần** (VD `W52 (14-12 - 2012)`): tự động tạo ở **vị trí đầu tiên bên trái** khi sang Thứ 2 tuần mới; **không bao giờ sửa hay ghi đè các tab tuần cũ** (`W51`, `W50`, ..., `W1-2026`).
-  - Giữ đúng bố cục 8 cột: `=COUNTA(A2:A)` | `No` | `Task` | `Status` (`Todo` / `Doing` / `In Review` / `Completed` có màu) | `Start Date` | `Deadline` (kiểu Date `yyyy/mm/dd` theo `GMT+7`) | `Pic` | `Note`.
+- **Tab theo từng tuần** (VD `W52 (14-12 - 20-12)`): tự động tạo ở **vị trí đầu tiên bên trái** khi sang Thứ 2 tuần mới; **không bao giờ sửa hay ghi đè các tab tuần cũ** (`W51`, `W50`, ..., `W1-2026`).
+  - Giữ đúng bố cục 8 cột: `=COUNTA(A2:A)` | `No` | `Task` | `Status` (`Todo` / `Doing` / `In Review` / `Completed` có màu) | `Start Date` | `Deadline` (kiểu Date `yyyy/mm/dd` theo `GMT+7`) | `Pic` | `Note` *(mặc định để trống cột `Note`, bật lại bằng `"includeNoteInReport": true`)*.
   - Task chưa xong (`Todo` / `Doing` / `In Review`) tự động mang sang tuần mới; task `Completed` chỉ xuất hiện ở đúng tuần hoàn thành (lưu mốc trong `state.json`).
 - **Tab `Summary`** *(tắt mặc định — bật bằng `"includeSummaryTab": true`, đặt ở cuối bên phải)*: tổng hợp tuần hiện tại theo Project & theo Pic (kèm số quá hạn & `%` hoàn thành).
 - **Tab `All_Tasks`** *(tắt mặc định — bật bằng `"includeRawTab": true`)*: bảng phẳng đầy đủ trường phục vụ Pivot Table / lọc nâng cao.

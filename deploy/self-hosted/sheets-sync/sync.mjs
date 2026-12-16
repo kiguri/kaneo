@@ -137,7 +137,7 @@ function formatTimestamp(date, timeZone) {
 
 /**
  * Computes weekly tab metadata in the target timezone (Monday-based week).
- * Tab name format: e.g. "W52 (14-12 - 2012)".
+ * Tab name format: e.g. "W52 (14-12 - 20-12)".
  */
 function computeWeekInfo(date, timeZone, weeklyConfig) {
   const { year, month, day } = getDatePartsInTz(date, timeZone);
@@ -173,7 +173,7 @@ function computeWeekInfo(date, timeZone, weeklyConfig) {
   const endD = pad2(weekEnd.getUTCDate());
   const endM = pad2(weekEnd.getUTCMonth() + 1);
 
-  const tabName = `W${displayWeek} (${monD}-${monM} - ${endD}${endM})`;
+  const tabName = `W${displayWeek} (${monD}-${monM} - ${endD}-${endM})`;
   const weekKey = `${isoYear}-W${pad2(displayWeek)}`;
   const weekStartYmd = `${monday.getUTCFullYear()}/${monM}/${monD}`;
   const weekEndYmd = `${weekEnd.getUTCFullYear()}/${endM}/${endD}`;
@@ -201,6 +201,8 @@ function cleanDescriptionToNote(rawDescription, maxLen) {
   }
   text = text
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "[image]")
+    .replace(/<img\b[^>]*>/gi, "[image]")
+    .replace(/<[^>]+>/g, "")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1 ($2)")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
@@ -360,6 +362,7 @@ async function runSyncOnce(signal) {
   };
   const includePlannedInReport = Boolean(config.includePlannedInReport);
   const includeArchivedInRaw = Boolean(config.includeArchivedInRaw);
+  const includeNoteInReport = config.includeNoteInReport === true;
   const maxNoteLength = Number(config.maxNoteLength || 600);
 
   const prevState = loadJson(STATE_PATH, {});
@@ -522,7 +525,7 @@ async function runSyncOnce(signal) {
         startDate,
         deadline,
         pic,
-        note,
+        note: includeNoteInReport ? note : "",
       });
 
       addTaskToBucket(projBucket, reportStatus, isOverdue);
